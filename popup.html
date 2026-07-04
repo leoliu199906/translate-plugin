@@ -24,7 +24,7 @@
 
     .container {
       text-align: center;
-      padding: 32px 24px;
+      padding: 28px 24px;
     }
 
     .logo {
@@ -44,7 +44,7 @@
     h1 {
       font-size: 18px;
       font-weight: 600;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
       letter-spacing: 0.3px;
     }
 
@@ -55,19 +55,71 @@
     }
 
     .desc {
-      margin-top: 14px;
+      margin-top: 12px;
       font-size: 13px;
       opacity: 0.85;
       line-height: 1.5;
     }
+
+    .shanbay-login-link {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 5px 14px;
+      background: rgba(255, 255, 255, 0.2);
+      border-radius: 6px;
+      color: #fff;
+      font-size: 12px;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .shanbay-login-link:hover {
+      background: rgba(255, 255, 255, 0.35);
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+
+    .setting-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: #667eea;
+      cursor: pointer;
+    }
+
+    .setting-row label {
+      cursor: pointer;
+      user-select: none;
+    }
+
   </style>
 </head>
 <body>
   <div class="container">
     <div class="logo">T</div>
     <h1>Code Translator</h1>
-    <p class="version">v1.0.0</p>
-    <p class="desc">选中页面英文文本，即可显示中文释义。</p>
+    <p class="version">v2.0.0</p>
+    <p class="desc">选中页面英文单词，即显中文释义并自动加入扇贝生词本。</p>
+
+    <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.25);">
+      <div class="setting-row">
+        <input type="checkbox" id="add-to-wordbook" checked />
+        <label for="add-to-wordbook">自动加入扇贝生词本</label>
+      </div>
+
+      <a class="shanbay-login-link" id="login-link" href="https://web.shanbay.com/web/account/login/" target="_blank">
+        前往扇贝登录
+      </a>
+    </div>
   </div>
+
+  <script src="popup/popup.js"></script>
 </body>
 </html>

@@ -6,14 +6,18 @@
   const TIMEOUT_MS = 5000;
 
   let currentController = null;
-  let mouseupTimer = null;
+  let debounceTimer = null;
+  let tooltipEl = null;
+  let requestVersion = 0;
+  let isMouseDown = false;
 
   // ──────────────────────────────────────────────
-  // (a) 英文判断
+  // (a) 英文/数字判断
   // ──────────────────────────────────────────────
-  function isEnglish(text) {
+  function isAlphanumericToken(text) {
     if (!text || text.trim().length === 0) return false;
-    return !/[\u4e00-\u9fa5]/.test(text);
+    const tokens = text.trim().split(/\s+/);
+    return tokens.every(t => /^[a-zA-Z0-9]+$/.test(t));
   }
 
   // ──────────────────────────────────────────────
@@ -34,11 +38,31 @@
   }
 
   // ──────────────────────────────────────────────
+  // (b2) 扇贝单词：发送到 background 加入生词本
+  // ──────────────────────────────────────────────
+  function addToShanbay(word) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        { type: 'ADD_TO_SHANBAY', word: word },
+        (response) => {
+          const lastError = chrome.runtime.lastError;
+          if (lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(response || null);
+        }
+      );
+    });
+  }
+
+  // ──────────────────────────────────────────────
   // (c) Tooltip UI（Shadow DOM 隔离）
   // ──────────────────────────────────────────────
   function removeTooltip() {
     const host = document.getElementById(HOST_ID);
     if (host) host.remove();
+    tooltipEl = null;
   }
 
   function positionTooltip(el, rect) {
@@ -48,8 +72,8 @@
     const elW = elRect.width;
     const elH = elRect.height;
 
-    // 水平居中于选区
-    let left = rect.left + rect.width / 2 - elW / 2;
+    // 右对齐于选区
+    let left = rect.right - elW;
 
     // 默认在选区下方 8px
     let top = rect.bottom + 8;
@@ -76,22 +100,28 @@
   }
 
   function showTooltip(text, rect) {
-    removeTooltip();
+    removeTooltip(); // 防御性清理
 
-    // 创建宿主元素（用于挂载 Shadow DOM）
     const host = document.createElement('div');
     host.id = HOST_ID;
+    host.style.cssText = `
+      all: initial !important;
+      position: fixed !important;
+      z-index: 2147483647 !important;
+      pointer-events: none !important;
+    `;
 
-    // 使用 Shadow DOM 完全隔离宿主页面的 CSS 和 JS
     const shadow = host.attachShadow({ mode: 'closed' });
 
-    // 在 Shadow DOM 内部注入样式（不受宿主页面 CSS 影响）
     const style = document.createElement('style');
     style.textContent = `
       #tooltip {
         position: fixed !important;
         z-index: 2147483647 !important;
+        width: max-content !important;
+        min-width: 60px !important;
         max-width: 320px !important;
+        box-sizing: border-box !important;
         padding: 10px 14px !important;
         border-radius: 8px !important;
         box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15) !important;
@@ -102,7 +132,7 @@
         line-height: 1.5 !important;
         word-break: break-word !important;
         pointer-events: auto !important;
-        animation: __ct-fadein 0.15s ease !important;
+        animation: none !important;
       }
 
       @media (prefers-color-scheme: dark) {
@@ -112,20 +142,8 @@
           box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4) !important;
         }
       }
-
-      @keyframes __ct-fadein {
-        from {
-          opacity: 0;
-          transform: translateY(4px);
-        }
-        to {
-          opacity: 1;
-          transform: translateY(0);
-        }
-      }
     `;
 
-    // 创建 tooltip 元素（在 Shadow DOM 内部，宿主 JS 无法访问）
     const el = document.createElement('div');
     el.id = 'tooltip';
     el.textContent = text;
@@ -134,23 +152,63 @@
     shadow.appendChild(el);
     document.body.appendChild(host);
 
-    // 先渲染再定位，以获取真实尺寸
+    tooltipEl = el;
+
     positionTooltip(el, rect);
   }
 
-  // ──────────────────────────────────────────────
+  // 更新已有 tooltip 的内容（不销毁重建，避免闪烁）
+  function updateTooltip(text, rect) {
+    if (!tooltipEl) return;
+    tooltipEl.textContent = text;
+    if (rect) {
+      positionTooltip(tooltipEl, rect);
+    }
+  }
+
+  // ─────────────────────────────────────────────
   // (d) 事件控制
   // ──────────────────────────────────────────────
 
-  // mouseup：延迟 200ms 处理选区
-  document.addEventListener('mouseup', function (e) {
-    clearTimeout(mouseupTimer);
+  // mousedown：按下时立即关闭已有 tooltip + 取消待执行的翻译定时器
+  document.addEventListener('mousedown', function (e) {
+    isMouseDown = true;
+    clearTimeout(debounceTimer);
+    if (!e.target.closest('#' + HOST_ID)) {
+      removeTooltip();
+    }
+  });
 
-    mouseupTimer = setTimeout(async function () {
+  // mouseup：松开鼠标时重置拖选标志，触发一轮 selectionchange 检查
+  document.addEventListener('mouseup', function () {
+    isMouseDown = false;
+    // 鼠标释放后主动触发 selectionchange，让翻译在 200ms 防抖后执行
+    // （拖选期间 isMouseDown 为 true 时定时器回调会被跳过）
+    document.dispatchEvent(new Event('selectionchange'));
+  });
+
+  // selectionchange：覆盖拖选、双击、键盘选词（Shift+方向键）
+  // clearTimeout 提供天然防抖，只有选区稳定 200ms 后才触发翻译
+  document.addEventListener('selectionchange', function () {
+    clearTimeout(debounceTimer);
+    requestVersion++;
+    const myVersion = requestVersion;
+
+    debounceTimer = setTimeout(async function () {
+      if (myVersion !== requestVersion) return;
+      // 鼠标仍按下（拖选中），不触发翻译
+      if (isMouseDown) return;
+
       const selection = window.getSelection();
       const selectedText = selection ? selection.toString().trim() : '';
 
-      if (!selectedText || !isEnglish(selectedText)) {
+      if (!selectedText) {
+        removeTooltip();
+        return;
+      }
+
+      if (!isAlphanumericToken(selectedText)) {
+        removeTooltip();
         return;
       }
 
@@ -160,12 +218,13 @@
       }
       currentController = new AbortController();
 
-      // 超时控制：5 秒
+      // 超时控制
       const timeoutId = setTimeout(function () {
         currentController.abort();
       }, TIMEOUT_MS);
 
       // 获取选区位置
+      if (selection.rangeCount === 0) return;
       const range = selection.getRangeAt(0);
       const rect = range.getBoundingClientRect();
 
@@ -175,25 +234,33 @@
       const result = await translate(selectedText, currentController.signal);
       clearTimeout(timeoutId);
 
-      // 请求被取消（新的请求已取代旧的）
       if (result === null) return;
+
+      // 版本号最终校验
+      if (myVersion !== requestVersion) return;
 
       // 选区可能已变化，重新获取
       const currentSelection = window.getSelection();
       const currentText = currentSelection ? currentSelection.toString().trim() : '';
       if (currentText !== selectedText) return;
 
+      if (currentSelection.rangeCount === 0) return;
       const currentRange = currentSelection.getRangeAt(0);
       const currentRect = currentRange.getBoundingClientRect();
-      showTooltip(result, currentRect);
+      updateTooltip(result, currentRect);
+
+      // 条件化加入扇贝生词本
+      try {
+        if (!/\s/.test(selectedText)) {
+          const storage = await chrome.storage.local.get('addToWordbook');
+          if (storage.addToWordbook !== false) {
+            await addToShanbay(selectedText.toLowerCase());
+          }
+        }
+      } catch (err) {
+        // silently ignore add-to-shanbay errors
+      }
     }, 200);
   });
 
-  // mousedown：点击 Tooltip 外部时关闭
-  document.addEventListener('mousedown', function (e) {
-    const host = document.getElementById(HOST_ID);
-    if (!host) return;
-    if (host.contains(e.target)) return;
-    removeTooltip();
-  });
 })();
